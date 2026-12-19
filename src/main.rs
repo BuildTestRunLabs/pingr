@@ -926,33 +926,41 @@ fn quiet_loop(st: &mut State, fd: RawFd) {
 }
 
 fn report_lines(st: &State) -> Vec<String> {
-    let mut out = vec![
-        format!("HOST: {}", st.dest_name),
-        format!("Snt  Loss%  Last  Avg  Best  Wrst  StDev  EMA"),
-        "------".to_string(),
-    ];
+    // same cells as the TUI wide table, minus GRAPH
+    let mut rows: Vec<Vec<String>> = vec![hop_header(true).into_iter().map(String::from).collect()];
     for (i, h) in st.hops.iter().enumerate() {
         if h.sent == 0 {
             continue;
         }
-        if h.ip.is_none() {
-            out.push(format!("{:>4}  ?   ?%   ?    ?    ?     ?     ?", i + 1));
-            continue;
-        }
-        let (avg, min, max, sd, loss) = h.st();
-        let last = h.samples.last().copied().unwrap_or(0);
-        out.push(format!(
-            "{:>4}  {:>3}%  {:>4}  {:>4}  {:>4}  {:>4}  {:>4}  {:>4}  {}",
-            i + 1,
-            loss,
-            last,
-            avg,
-            min,
-            max,
-            sd,
-            h.ema,
-            h.ip.unwrap()
-        ));
+        rows.push(
+            hop_cells(i, h, true, true)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect(),
+        );
+    }
+    for r in &mut rows {
+        r.pop();
+    }
+    let n = rows[0].len();
+    let w: Vec<usize> = (0..n)
+        .map(|c| rows.iter().map(|r| r[c].len()).max().unwrap_or(0))
+        .collect();
+    let mut out = vec![format!("HOST: {}", st.dest_name)];
+    for r in &rows {
+        let line: Vec<String> = r
+            .iter()
+            .enumerate()
+            // host left-aligned, numbers right-aligned
+            .map(|(c, t)| {
+                if c == 1 {
+                    format!("{:<1$}", t, w[c])
+                } else {
+                    format!("{:>1$}", t, w[c])
+                }
+            })
+            .collect();
+        out.push(line.join("  ").trim_end().to_string());
     }
     out
 }
@@ -1620,6 +1628,34 @@ mod tests {
         assert_eq!(&c[4..7], ["-", "-", "-"]); // last, avg, ema
                                                // never probed yet: no loss to report
         assert_eq!(Hop::default().st().4, 0);
+    }
+
+    #[test]
+    fn report_lines_align_and_show_silent_hops() {
+        let mut st = test_state(2, true);
+        st.hops[0] = Hop {
+            sent: 3,
+            rcvd: 3,
+            samples: vec![10, 12, 14],
+            ip: Some("192.0.2.1".parse().unwrap()),
+            ..Hop::default()
+        };
+        st.hops[1] = Hop {
+            sent: 3,
+            ..Hop::default()
+        };
+        let l = report_lines(&st);
+        assert!(l[1].starts_with("HOP  HOST"), "{}", l[1]);
+        assert!(
+            l[2].contains("192.0.2.1") && l[2].contains(" 0% "),
+            "{}",
+            l[2]
+        );
+        assert!(l[3].contains("hop 2") && l[3].contains("100% "), "{}", l[3]);
+        assert!(l[3].ends_with('-'), "{}", l[3]);
+        // LOSS% column lines up on every row
+        let col = l[1].find("LOSS%").unwrap() + 5;
+        assert!(l[2..].iter().all(|r| r.as_bytes()[col - 1] == b'%'));
     }
 
     #[test]
